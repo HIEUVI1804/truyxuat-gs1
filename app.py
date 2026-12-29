@@ -3,9 +3,11 @@ import http.server
 import json
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse, parse_qs
 import psycopg2
+
+VN_TZ = timezone(timedelta(hours=7))
 
 PORT = int(os.environ.get("PORT", "10000"))
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
@@ -209,7 +211,8 @@ def render_home_html() -> str:
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-<title>Cổng Truy Xuất Nguồn Gốc GS1</title>
+<title>Cổng Truy Xuất Nguồn Gốc Sản Phẩm</title>
+<meta name="format-detection" content="telephone=no"/>
 <style>
   * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
   body { margin: 0; background: #eef3f9; color: #1d2939; }
@@ -226,15 +229,15 @@ def render_home_html() -> str:
 <body>
   <div class="topbar">
     <h1>Thông tin truy xuất</h1>
-    <p>Hệ thống xác thực &amp; truy xuất nguồn gốc GS1 Digital Link</p>
+    <p>Hệ thống xác thực &amp; truy xuất nguồn gốc sản phẩm</p>
   </div>
   <div class="card">
     <form action="/search" method="get">
-      <label for="q">Nhập mã Lon / Thùng / Pallet để tra cứu:</label>
+      <label for="q">Nhập mã sản phẩm / Thùng / Pallet để tra cứu:</label>
       <input id="q" name="q" placeholder="Ví dụ: LON00001, THUNG-00001, PALLET-00001" required/>
       <button type="submit">Tra cứu ngay</button>
     </form>
-    <div class="hint">Hoặc dùng Camera điện thoại quét trực tiếp mã QR GS1 Digital Link trên sản phẩm.</div>
+    <div class="hint">Hoặc dùng Camera điện thoại quét trực tiếp mã QR in trên bao bì sản phẩm.</div>
   </div>
 </body>
 </html>"""
@@ -255,15 +258,15 @@ def render_mobile_trace_html(ai_type: str, id_val: str, serial: str, lot: str, e
     if is_pallet:
         stage_title = "Xếp kiện Pallet xuất xưởng"
         unit_label = "Pallet hàng (2 Thùng / 16 Lon)"
-        id_label = "Mã kiện vận chuyển (SSCC-18)"
+        id_label = "Mã kiện vận chuyển"
     elif is_box:
         stage_title = "Đóng gói Thùng carton (8 Lon)"
         unit_label = "Thùng carton tiêu chuẩn"
-        id_label = "Mã chủng loại Thùng (GTIN-14)"
+        id_label = "Mã chủng loại Thùng"
     else:
-        stage_title = "Kiểm định QC & Đóng lon thành phẩm"
+        stage_title = "Kiểm định chất lượng & Đóng lon"
         unit_label = "Lon sữa tiệt trùng nguyên chất"
-        id_label = "Mã chủng loại sản phẩm (GTIN-14)"
+        id_label = "Mã chủng loại sản phẩm"
 
     check_ok = True
     if id_val and id_val.isdigit() and len(id_val) in (14, 18):
@@ -272,16 +275,16 @@ def render_mobile_trace_html(ai_type: str, id_val: str, serial: str, lot: str, e
         check_ok = False
 
     qc_badge_cls = "badge-ok"
-    qc_badge_txt = "✓ ĐẠT TIÊU CHUẨN GS1"
-    scan_time = datetime.now().strftime("%H:%M - %d/%m/%Y")
-    db_pk_str = "Chưa qua băng tải"
+    qc_badge_txt = "✓ SẢN PHẨM CHÍNH HÃNG"
+    scan_time = datetime.now(VN_TZ).strftime("%H:%M - %d/%m/%Y")
+    db_pk_str = "Chưa ghi nhận xuất xưởng"
     pack_rows_html = ""
 
     if not check_ok:
         qc_badge_cls = "badge-ng"
-        qc_badge_txt = "✕ KHÔNG ĐẠT (SAI CHECK DIGIT GS1)"
+        qc_badge_txt = "✕ CẢNH BÁO: MÃ XÁC THỰC KHÔNG HỢP LỆ"
     elif found:
-        qc_badge_txt = "✓ CHÍNH HÃNG - ĐÃ XÁC THỰC TRÊN DÂY CHUYỀN"
+        qc_badge_txt = "✓ SẢN PHẨM CHÍNH HÃNG - ĐÃ XÁC THỰC"
         pallet = trace.get("pallet")
         boxes = trace.get("boxes") or []
         orphan = trace.get("orphan_can")
@@ -338,25 +341,26 @@ def render_mobile_trace_html(ai_type: str, id_val: str, serial: str, lot: str, e
                     lot = matched_can["lot"]
                 if str(matched_can.get("status", "")).lower() == "failed":
                     qc_badge_cls = "badge-ng"
-                    qc_badge_txt = "✕ SẢN PHẨM BỊ LOẠI TẠI TRẠM QC"
+                    qc_badge_txt = "✕ CẢNH BÁO: SẢN PHẨM KHÔNG ĐẠT KIỂM ĐỊNH"
             box_txt = f"Thùng #{parent_box['pk']} (THUNG-{parent_box['pk']:05d})" if parent_box else "Đang chờ đóng thùng"
             pal_txt = f"Pallet #{pallet['pk']} (PALLET-{pallet['pk']:05d})" if pallet else "Chưa xếp Pallet"
             pack_rows_html = f"""
             <div class="card">
-              <div class="sec-title">Hành trình đóng gói (PostgreSQL Track &amp; Trace)</div>
-              <div class="row"><span class="k">Mã định danh DB</span><span class="v">{html.escape(db_pk_str)}</span></div>
+              <div class="sec-title">Hành trình đóng gói &amp; phân phối</div>
+              <div class="row"><span class="k">Mã hồ sơ lô hàng</span><span class="v">{html.escape(db_pk_str)}</span></div>
               <div class="row"><span class="k">Đóng trong Thùng</span><span class="v">{html.escape(box_txt)}</span></div>
               <div class="row"><span class="k">Xếp trên Pallet</span><span class="v">{html.escape(pal_txt)}</span></div>
             </div>"""
     else:
         qc_badge_cls = "badge-warn"
-        qc_badge_txt = "✓ ĐÚNG CHUẨN GS1 (CHƯA QUÉT QUA BĂNG TẢI)"
+        qc_badge_txt = "✓ MÃ HỢP LỆ (CHƯA GHI NHẬN XUẤT XƯỞNG)"
 
     return f"""<!DOCTYPE html>
 <html lang="vi">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<meta name="format-detection" content="telephone=no"/>
 <title>Thông tin truy xuất - {html.escape(serial)}</title>
 <style>
   * {{ box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }}
@@ -388,7 +392,7 @@ def render_mobile_trace_html(ai_type: str, id_val: str, serial: str, lot: str, e
 <body>
   <div class="topbar">
     <h1>Thông tin truy xuất</h1>
-    <div class="sub">Hệ thống xác thực &amp; truy xuất nguồn gốc GS1 Digital Link</div>
+    <div class="sub">Hệ thống xác thực &amp; truy xuất nguồn gốc sản phẩm</div>
   </div>
   <div class="wrap">
     <div class="badge {qc_badge_cls}">{qc_badge_txt}</div>
@@ -396,21 +400,21 @@ def render_mobile_trace_html(ai_type: str, id_val: str, serial: str, lot: str, e
       <div class="stage-head">
         <div>
           <div class="stage-name">{html.escape(stage_title)}</div>
-          <div class="company-sub">Nhà máy Tự động hóa S7-1200 &amp; Vision QC</div>
+          <div class="company-sub">Công ty Cổ phần Thực phẩm Sữa Việt</div>
         </div>
         <div class="stage-time">{html.escape(scan_time)}</div>
       </div>
       <div class="row"><span class="k">{html.escape(id_label)}</span><span class="v">{html.escape(id_val or '---')}</span></div>
-      <div class="row"><span class="k">Mã sản phẩm (Serial)</span><span class="v">{html.escape(serial)}</span></div>
+      <div class="row"><span class="k">Mã định danh sản phẩm</span><span class="v">{html.escape(serial)}</span></div>
       <div class="row"><span class="k">Phân loại</span><span class="v">{html.escape(unit_label)}</span></div>
       <div class="row"><span class="k">Số lô sản xuất</span><span class="v">{html.escape(lot or 'LOT2601')}</span></div>
       <div class="row"><span class="k">Hạn sử dụng</span><span class="v">{html.escape(format_exp(exp))}</span></div>
       <div class="row"><span class="k">Nguyên liệu sử dụng</span><span class="v">Sữa hoàn toàn từ sữa bò tươi</span></div>
-      <div class="row"><span class="k">Nhà sản xuất</span><span class="v">Nhà máy Đóng gói Tự động GS1</span></div>
+      <div class="row"><span class="k">Nhà sản xuất</span><span class="v">Nhà máy Chế biến &amp; Đóng gói Sữa</span></div>
       <div class="row"><span class="k">Địa điểm</span><span class="v">TP. Hồ Chí Minh, Việt Nam</span></div>
     </div>
     {pack_rows_html}
-    <div class="footer">Phát hành bởi Hệ thống SCADA-PLC &amp; PostgreSQL Track &amp; Trace</div>
+    <div class="footer">Phát hành bởi Hệ thống Xác thực &amp; Truy xuất Nguồn gốc Sản phẩm</div>
   </div>
 </body>
 </html>"""
